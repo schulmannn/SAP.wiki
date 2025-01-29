@@ -397,3 +397,9 @@ FORM add_line USING text.
 ENDFORM.
 
 ```
+
+Create structure ZFI_EXRAT
+![Picture1](https://github.com/user-attachments/assets/7c99ed85-80e4-41b2-9aa4-b3933699f81e)
+ES_BR
+
+
