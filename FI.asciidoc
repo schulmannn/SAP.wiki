@@ -1,3 +1,4 @@
+BR Version
 ```
 `*&---------------------------------------------------------------------*
 *& Report ZFI_UPLOAD_EXCHANGE_RATES_BR
@@ -390,6 +391,574 @@ FORM send_logs .
   ENDCASE.
 ENDFORM.
 
+FORM add_line USING text.
+  WRITE: / text.
+  w_mail_body-line = text && '<br>'.
+  APPEND w_mail_body TO t_mail_body.
+ENDFORM.
+
+```
+KZ Version
+
+```
+*&---------------------------------------------------------------------*
+*& Report ZTM_UPLOAD_EXCHANG_RATES
+*&---------------------------------------------------------------------*
+REPORT ztm_upload_exchang_rates.
+
+TABLES: tcurr.
+
+************************************************************************
+* 1) PARAMETERS
+************************************************************************
+PARAMETERS: lc_url TYPE string
+  DEFAULT 'https://nationalbank.kz/rss/get_rates.cfm?fdate=[DD.MM.YYYY]'
+  LOWER CASE.
+
+PARAMETERS: p_date TYPE sy-datum OBLIGATORY DEFAULT sy-datum.
+
+SELECT-OPTIONS so_FCURR FOR tcurr-fcurr.
+
+PARAMETERS p_to_c TYPE tcurr_curr DEFAULT 'KZT' OBLIGATORY.
+
+SELECT-OPTIONS so_KURS1 FOR tcurr-kurst NO INTERVALS.
+SELECT-OPTIONS so_KURS2 FOR tcurr-kurst NO INTERVALS.
+
+SELECTION-SCREEN SKIP.
+PARAMETERS: p_upd  RADIOBUTTON GROUP gr1 DEFAULT 'X',
+            p_show RADIOBUTTON GROUP gr1.
+SELECTION-SCREEN SKIP.
+SELECT-OPTIONS so_uname FOR sy-uname NO INTERVALS.
+
+************************************************************************
+* 2) DATA DECLARATIONS
+************************************************************************
+DATA: lt_response         TYPE STANDARD TABLE OF x255,
+      lt_response_headers TYPE STANDARD TABLE OF char255.
+
+" Example custom structure for the rates (adapt name to your system)
+DATA: lt_rates TYPE STANDARD TABLE OF zfi_exrates_br,
+      ls_rates LIKE LINE OF lt_rates.
+
+DATA: lt_ExRt  TYPE STANDARD TABLE OF bapi1093_0,
+      ls_ExRt  LIKE LINE OF lt_ExRt,
+      lt_ret   TYPE STANDARD TABLE OF bapiret2,
+      lt_tcurr TYPE STANDARD TABLE OF tcurr.
+
+DATA: lv_url(1000),
+      status_code(1),
+      stext(128),
+      l_err TYPE string.
+
+DATA: t_mail_body TYPE STANDARD TABLE OF solisti1,
+      w_mail_body TYPE solisti1.
+
+************************************************************************
+INITIALIZATION.
+  APPEND VALUE #( sign = 'I' option = 'EQ'  low = 'USD' ) TO so_FCURR.
+  APPEND VALUE #( sign = 'I' option = 'EQ'  low = 'EUR' ) TO so_FCURR.
+  APPEND VALUE #( sign = 'I' option = 'EQ'  low = 'BYN' ) TO so_FCURR.
+  APPEND VALUE #( sign = 'I' option = 'EQ'  low = 'RUB' ) TO so_FCURR.
+  APPEND VALUE #( sign = 'I' option = 'EQ'  low = 'AMD' ) TO so_FCURR.
+  APPEND VALUE #( sign = 'I' option = 'EQ'  low = 'AZN' ) TO so_FCURR.
+  APPEND VALUE #( sign = 'I' option = 'EQ'  low = 'GEL' ) TO so_FCURR.
+  APPEND VALUE #( sign = 'I' option = 'EQ'  low = 'AED' ) TO so_FCURR.
+  APPEND VALUE #( sign = 'I' option = 'EQ'  low = 'KGS' ) TO so_FCURR.
+  APPEND VALUE #( sign = 'I' option = 'EQ'  low = 'MDL' ) TO so_FCURR.
+  APPEND VALUE #( sign = 'I' option = 'EQ'  low = 'TJS' ) TO so_FCURR.
+  APPEND VALUE #( sign = 'I' option = 'EQ'  low = 'UZS' ) TO so_FCURR.
+  APPEND VALUE #( sign = 'I' option = 'EQ'  low = 'CHF' ) TO so_FCURR.
+
+  APPEND VALUE #( sign = 'I' option = 'EQ'  low = 'P' )  TO so_KURS1.
+  APPEND VALUE #( sign = 'I' option = 'EQ'  low = 'M' )  TO so_KURS2.
+
+  LOOP AT SCREEN.
+    IF screen-name = 'LC_URL' OR screen-name = 'P_TO_C'.
+      screen-input = '0'.
+      MODIFY SCREEN.
+    ENDIF.
+  ENDLOOP.
+
+************************************************************************
+START-OF-SELECTION.
+  PERFORM prechecks.
+  PERFORM get_exrates.
+  PERFORM checks.
+  PERFORM parse.
+  PERFORM update_rates.
+  PERFORM check_tcurr.
+  PERFORM send_logs.
+
+************************************************************************
+* 3) PRECHECKS
+************************************************************************
+FORM prechecks .
+  IF p_date > sy-datum.
+    WRITE: / 'Date cannot be in the future'.
+    MESSAGE 'Date cannot be in the future' TYPE 'E'.
+  ENDIF.
+ENDFORM.
+
+************************************************************************
+* 4) DOWNLOAD THE XML FILE
+************************************************************************
+FORM get_exrates .
+  DATA(lv_date_str) = |{ p_date DATE = USER }|.  " => 'DD.MM.YYYY'
+  lv_url = lc_url.
+  REPLACE '[DD.MM.YYYY]' IN lv_url WITH lv_date_str.
+
+  CALL FUNCTION 'HTTP_GET'
+    EXPORTING
+      absolute_uri          = lv_url
+    IMPORTING
+      status_code           = status_code
+      status_text           = stext
+    TABLES
+      response_entity_body  = lt_response
+      response_headers      = lt_response_headers
+    EXCEPTIONS
+      connect_failed        = 1
+      timeout               = 2
+      internal_error        = 3
+      tcpip_error           = 4
+      data_error            = 5
+      system_failure        = 6
+      communication_failure = 7
+      OTHERS                = 8.
+
+  IF sy-subrc <> 0.
+    CASE sy-subrc.
+      WHEN 1. l_err = 'connect_failed'.
+      WHEN 2. l_err = 'timeout'.
+      WHEN 3. l_err = 'internal_error'.
+      WHEN 4. l_err = 'tcpip_error'.
+      WHEN 5. l_err = 'data_error'.
+      WHEN 6. l_err = 'system_failure'.
+      WHEN 7. l_err = 'communication_failure'.
+      WHEN OTHERS. l_err = 'OTHERS'.
+    ENDCASE.
+    CONCATENATE 'Error:' l_err INTO l_err SEPARATED BY space.
+  ENDIF.
+ENDFORM.
+
+************************************************************************
+* 5) CHECKS (HTTP status)
+************************************************************************
+FORM checks .
+  IF status_code(1) <> '2'.
+    CLEAR lt_response.
+  ENDIF.
+ENDFORM.
+
+************************************************************************
+* 6) PARSE THE XML (using IF_IXML_PARSER)
+************************************************************************
+FORM parse .
+  DATA: lv_xstr   TYPE xstring,
+        lv_string TYPE string.
+
+  " Convert raw table to XSTRING
+  LOOP AT lt_response ASSIGNING FIELD-SYMBOL(<fs>).
+    lv_xstr = lv_xstr && <fs>.
+  ENDLOOP.
+
+  " Convert XSTRING to STRING if needed
+  TRY.
+      cl_bcs_convert=>xstring_to_string(
+        EXPORTING
+          iv_xstr = lv_xstr
+          iv_cp   = 1100       " e.g., UTF-8 code page, adjust if needed
+        RECEIVING
+          rv_string = lv_string ).
+    CATCH cx_bcs.
+      l_err = 'Cannot convert XSTRING to STRING'.
+      RETURN.
+  ENDTRY.
+
+  DATA: lo_ixml           TYPE REF TO if_ixml,
+        lo_stream_factory TYPE REF TO if_ixml_stream_factory,
+        lo_istream        TYPE REF TO if_ixml_istream,
+        lo_document       TYPE REF TO if_ixml_document,
+        lo_parser         TYPE REF TO if_ixml_parser,
+        lv_parse_result   TYPE i.
+
+  lo_ixml          = cl_ixml=>create( ).
+  lo_stream_factory = lo_ixml->create_stream_factory( ).
+  lo_istream        = lo_stream_factory->create_istream_xstring( lv_xstr ).
+  lo_document       = lo_ixml->create_document( ).
+
+  " Some releases need the STREAM_FACTORY param
+  " If your system *requires* it, do:
+  lo_parser = lo_ixml->create_parser(
+    stream_factory = lo_stream_factory
+    document       = lo_document
+    istream        = lo_istream ).
+
+  IF lo_parser IS NOT BOUND.
+    l_err = 'XML Parser creation failed'.
+    RETURN.
+  ENDIF.
+
+  " Depending on your system, "CO_PARSER_OK" might not exist.
+  " If not, check for "PARSER_OK" or simply check for 0.
+  lv_parse_result = lo_parser->parse( ).
+  IF lv_parse_result <> 0.
+    " If there's no named constant, you can do just this:
+    l_err = 'XML parse error'.
+    RETURN.
+  ENDIF.
+
+  " At this point, lo_document is populated
+  DATA lo_root TYPE REF TO if_ixml_node.
+  lo_root = lo_document->get_root_element( ).
+  IF lo_root IS NOT BOUND.
+    l_err = 'No root element found in XML'.
+    RETURN.
+  ENDIF.
+
+  IF lo_root->get_name( ) <> 'rates'.
+    l_err = 'Missing <rates> root element or invalid root name.'.
+    RETURN.
+  ENDIF.
+
+  PERFORM parse_date_from_root USING lo_root.
+  PERFORM parse_items         USING lo_root.
+
+ENDFORM.
+
+************************************************************************
+* 6A) HELPER: parse_date_from_root
+************************************************************************
+FORM parse_date_from_root USING io_root TYPE REF TO if_ixml_node.
+  DATA lo_child TYPE REF TO if_ixml_node.
+  lo_child = io_root->get_first_child( ).
+  WHILE lo_child IS BOUND.
+    IF lo_child->get_type( ) = if_ixml_node=>co_node_element.
+      IF lo_child->get_name( ) = 'date'.
+        DATA lo_text_node TYPE REF TO if_ixml_node.
+        lo_text_node = lo_child->get_first_child( ).
+        IF lo_text_node IS BOUND AND lo_text_node->get_type( ) = if_ixml_node=>co_node_text.
+          DATA(lv_date_val) = lo_text_node->get_value( ).
+          WRITE: / 'XML <date> = ', lv_date_val.
+        ENDIF.
+      ENDIF.
+    ENDIF.
+    lo_child = lo_child->get_next( ).
+  ENDWHILE.
+ENDFORM.
+
+************************************************************************
+* 6B) HELPER: parse_items
+************************************************************************
+FORM parse_items USING io_root TYPE REF TO if_ixml_node.
+  DATA lo_node_list TYPE REF TO if_ixml_node_list.
+  lo_node_list = io_root->get_children( ).
+  IF lo_node_list IS NOT BOUND.
+    RETURN.
+  ENDIF.
+
+  DATA: lv_node_count TYPE i VALUE 0,
+        lv_index      TYPE i VALUE 0.
+
+  lv_node_count = lo_node_list->get_length( ).
+
+  WHILE lv_index < lv_node_count.
+    DATA lo_item TYPE REF TO if_ixml_node.
+    lo_item = lo_node_list->get_item( lv_index ).
+    ADD 1 TO lv_index.
+
+    IF lo_item->get_type( ) = if_ixml_node=>co_node_element
+       AND lo_item->get_name( ) = 'item'.
+      PERFORM parse_item_node USING lo_item.
+    ENDIF.
+  ENDWHILE.
+ENDFORM.
+
+************************************************************************
+* 6C) HELPER: parse_item_node
+************************************************************************
+FORM parse_item_node USING io_item TYPE REF TO if_ixml_node.
+  DATA: lo_child TYPE REF TO if_ixml_node,
+        lo_text  TYPE REF TO if_ixml_node,
+        lv_name  TYPE string,
+        lv_value TYPE string,
+        lv_quant TYPE string,
+        lv_rate  TYPE string,
+        ls_local LIKE ls_rates.  " or your own structure
+
+  CLEAR: ls_local, lv_quant, lv_rate.
+
+  lo_child = io_item->get_first_child( ).
+  WHILE lo_child IS BOUND.
+    IF lo_child->get_type( ) = if_ixml_node=>co_node_element.
+      lv_name = lo_child->get_name( ).
+
+      lo_text = lo_child->get_first_child( ).
+      IF lo_text IS BOUND AND lo_text->get_type( ) = if_ixml_node=>co_node_text.
+        lv_value = lo_text->get_value( ).  " e.g. "AUD", "332.45", "1"
+      ENDIF.
+
+      CASE lv_name.
+        WHEN 'title'.       " e.g. 'AUD'
+          ls_local-cur = lv_value.
+        WHEN 'description'. " e.g. '332.45'
+          lv_rate = lv_value.
+        WHEN 'quant'.       " e.g. '1' or '100'
+          lv_quant = lv_value.
+        WHEN 'fullname'.
+          ls_local-cyrtp = lv_value. " store if needed
+        WHEN 'change' OR 'index'.
+          " Possibly ignore
+      ENDCASE.
+    ENDIF.
+    lo_child = lo_child->get_next( ).
+  ENDWHILE.
+
+  " Convert the rate from string to decimal
+  PERFORM conv_str_to_dec USING lv_rate CHANGING ls_local-c_rate1.
+
+  " Convert the quant from string to decimal
+  DATA lv_quant_dec TYPE decfloat34.
+  PERFORM conv_str_to_dec USING lv_quant CHANGING lv_quant_dec.
+  IF lv_quant_dec IS INITIAL.
+    lv_quant_dec = '1'.
+  ENDIF.
+
+  " Use p_date or parse from <date> if you want
+  ls_local-c_date = p_date.
+
+  IF ls_local-cur IN so_FCURR.
+    ls_local-ratetp = ''.
+    APPEND ls_local TO lt_rates.
+
+    " Fill BAPI structure
+    LOOP AT so_KURS1.
+      ls_ExRt-rate_type  = so_KURS1-low.
+      ls_ExRt-from_curr  = ls_local-cur.
+      ls_ExRt-to_currncy = p_to_c.
+      ls_ExRt-valid_from = ls_local-c_date.
+      ls_ExRt-from_factor = lv_quant.  " e.g. "1" or "100"
+      ls_ExRt-to_factor   = '1'.
+      ls_ExRt-exch_rate   = ls_local-c_rate1.
+      APPEND ls_ExRt TO lt_ExRt.
+    ENDLOOP.
+
+    LOOP AT so_KURS2.
+      ls_ExRt-rate_type  = so_KURS2-low.
+      ls_ExRt-from_curr  = ls_local-cur.
+      ls_ExRt-to_currncy = p_to_c.
+      ls_ExRt-valid_from = ls_local-c_date.
+      ls_ExRt-from_factor = lv_quant.
+      ls_ExRt-to_factor   = '1'.
+      ls_ExRt-exch_rate   = ls_local-c_rate1.
+      APPEND ls_ExRt TO lt_ExRt.
+    ENDLOOP.
+  ENDIF.
+
+ENDFORM.
+
+************************************************************************
+* 7) UPDATE RATES (BAPI)
+************************************************************************
+FORM update_rates .
+  CASE 'X'.
+    WHEN p_upd.
+      CALL FUNCTION 'BAPI_EXCHRATE_CREATEMULTIPLE'
+        EXPORTING
+          upd_allow     = 'X'
+        TABLES
+          exchrate_list = lt_ExRt
+          return        = lt_ret.
+
+      CALL FUNCTION 'BAPI_TRANSACTION_COMMIT'
+        EXPORTING
+          wait = 'X'.
+
+    WHEN p_show.
+      DATA r_table TYPE REF TO cl_salv_table.
+      TRY.
+          cl_salv_table=>factory(
+            IMPORTING r_salv_table = r_table
+            CHANGING  t_table      = lt_rates ).
+          r_table->display( ).
+        CATCH cx_salv_msg.
+          MESSAGE 'Error displaying ALV' TYPE 'E'.
+      ENDTRY.
+    WHEN OTHERS.
+  ENDCASE.
+ENDFORM.
+
+************************************************************************
+* 8) CHECK TCURR
+************************************************************************
+FORM check_tcurr .
+  DATA: lv_GDATU TYPE tcurr-gdatu.
+  DATA(l_date) = |{ p_date DATE = USER }|.
+
+  CALL FUNCTION 'CONVERSION_EXIT_INVDT_INPUT'
+    EXPORTING
+      input  = l_date
+    IMPORTING
+      output = lv_GDATU.
+
+  CLEAR lt_tcurr.
+  SELECT *
+    FROM tcurr
+    INTO TABLE @lt_tcurr
+    WHERE ( kurst IN @so_KURS1 OR kurst IN @so_KURS2 )
+      AND fcurr IN @so_FCURR
+      AND tcurr = @p_to_c
+      AND gdatu = @lv_GDATU.
+ENDFORM.
+
+************************************************************************
+* 9) HELPER: Convert string to decimal
+************************************************************************
+FORM conv_str_to_dec USING t CHANGING d.
+  CALL FUNCTION 'HRCM_STRING_TO_AMOUNT_CONVERT'
+    EXPORTING
+      string            = t
+      decimal_separator = '.'   " The XML shows e.g. 332.45 (dot)
+    IMPORTING
+      betrg             = d
+    EXCEPTIONS
+      convert_error     = 1
+      OTHERS            = 2.
+ENDFORM.
+
+************************************************************************
+* 10) SEND LOGS
+************************************************************************
+FORM send_logs .
+  DATA: t_pack_list   TYPE STANDARD TABLE OF sopcklsti1,
+        w_pack_list   TYPE sopcklsti1,
+        t_reclist     TYPE STANDARD TABLE OF somlreci1,
+        w_reclist     TYPE somlreci1,
+        w_mail_header TYPE sodocchgi1.
+
+  DATA: v_tab_lines LIKE sy-tabix,
+        text(255).
+
+  text = |{ sy-uname } { sy-tcode } { sy-datum } { sy-uzeit }|.
+  PERFORM add_line USING text.
+
+  text = status_code && ` ` && stext.
+  PERFORM add_line USING text.
+
+  text = '__________________________________________________________________________'.
+  PERFORM add_line USING text.
+
+  text = l_err.
+  PERFORM add_line USING text.
+
+  w_mail_body-line = '<p><code>'.
+  APPEND w_mail_body TO t_mail_body.
+
+  LOOP AT lt_response_headers ASSIGNING FIELD-SYMBOL(<head>).
+    text = <head>.
+    PERFORM add_line USING text.
+  ENDLOOP.
+
+  w_mail_body-line = '</p></code>'.
+  APPEND w_mail_body TO t_mail_body.
+
+  text = '__________________________________________________________________________'.
+  PERFORM add_line USING text.
+
+  LOOP AT lt_rates INTO ls_rates.
+    text = |{ ls_rates-date }| && '|' &&  ls_rates-cyrtp && '|' &&
+           ls_rates-ratetp && '|' && ls_rates-cur && '|' &&
+           ls_rates-rate1 && '|' && ls_rates-rate2 && '|' &&
+           ls_rates-rate3 && '|' && ls_rates-rate4.
+    PERFORM add_line USING text.
+  ENDLOOP.
+
+  text = '__________________________________________________________________________'.
+  PERFORM add_line USING text.
+
+  text = 'BAPI Logs:'.
+  PERFORM add_line USING text.
+
+  LOOP AT lt_ret ASSIGNING FIELD-SYMBOL(<ret>).
+    text = <ret>-type && ` ` &&  <ret>-id && ` ` &&  <ret>-number && ` ` &&  <ret>-message.
+    PERFORM add_line USING text.
+    text = <ret>-log_no && ` ` &&  <ret>-log_msg_no && ` ` &&  <ret>-message_v1 && ` `
+           &&  <ret>-message_v2 && ` ` &&  <ret>-message_v3 && ` ` &&  <ret>-message_v4.
+    PERFORM add_line USING text.
+    text = <ret>-parameter && ` ` &&  <ret>-row && ` ` &&  <ret>-field && ` ` &&  <ret>-system.
+    PERFORM add_line USING text.
+  ENDLOOP.
+
+  text = '__________________________________________________________________________'.
+  PERFORM add_line USING text.
+
+  text = 'Results (TCURR table):'.
+  PERFORM add_line USING text.
+
+  LOOP AT lt_tcurr ASSIGNING FIELD-SYMBOL(<tcurr>).
+    text = <tcurr>-kurst && '|' && <tcurr>-fcurr && '|' && <tcurr>-tcurr && '|'
+           && <tcurr>-gdatu && '|' && <tcurr>-ukurs && '|' && <tcurr>-ffact && '|'
+           && <tcurr>-tfact.
+    PERFORM add_line USING text.
+  ENDLOOP.
+
+  text = '__________________________________________________________________________'.
+  PERFORM add_line USING text.
+
+  CHECK so_uname[] IS NOT INITIAL.
+
+  IF lt_rates[] IS NOT INITIAL.
+    w_mail_header-obj_name  = 'OK: Exchange rates have been uploaded'.
+    w_mail_header-obj_descr = 'OK: Exchange rates have been uploaded'.
+  ELSE.
+    w_mail_header-obj_name  = 'Error: Exchange rates have not been uploaded'.
+    w_mail_header-obj_descr = 'Error: Exchange rates have not been uploaded'.
+  ENDIF.
+
+  DESCRIBE TABLE t_mail_body LINES v_tab_lines.
+  READ TABLE t_mail_body INTO w_mail_body INDEX v_tab_lines.
+  w_mail_header-doc_size = ( v_tab_lines - 1 ) * 255 + strlen( w_mail_body-line ).
+
+  CLEAR w_pack_list-transf_bin.
+  w_pack_list-head_start = 1.
+  w_pack_list-head_num   = 0.
+  w_pack_list-body_start = 1.
+  w_pack_list-body_num   = v_tab_lines.
+  w_pack_list-doc_type   = 'HTM'.
+  APPEND w_pack_list TO t_pack_list.
+
+  LOOP AT so_uname.
+    w_reclist-receiver = so_uname-low.
+    w_reclist-rec_type = 'B'.
+    APPEND w_reclist TO t_reclist.
+  ENDLOOP.
+
+  CALL FUNCTION 'SO_NEW_DOCUMENT_ATT_SEND_API1'
+    EXPORTING
+      document_data              = w_mail_header
+      put_in_outbox              = 'X'
+      commit_work                = 'X'
+    TABLES
+      packing_list               = t_pack_list
+      contents_txt               = t_mail_body
+      receivers                  = t_reclist
+    EXCEPTIONS
+      too_many_receivers         = 1
+      document_not_sent          = 2
+      operation_no_authorization = 4
+      OTHERS                     = 99.
+
+  CASE sy-subrc.
+    WHEN 0.
+      WRITE: / 'Mail sent successfully'.
+    WHEN OTHERS.
+      WRITE: / 'Error occurred during sending!'.
+  ENDCASE.
+ENDFORM.
+
+************************************************************************
+* 11) Helper to add line to mail body
+************************************************************************
 FORM add_line USING text.
   WRITE: / text.
   w_mail_body-line = text && '<br>'.
